@@ -1,0 +1,328 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>接住小星星 — HTML5 小游戏</title>
+  <style>
+    :root{--bg:#0f1724;--panel:#0b1220;--accent:#ffd166;--muted:#94a3b8}
+    *{box-sizing:border-box}
+    body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,"Helvetica Neue",Arial;background:linear-gradient(180deg,#071020 0%,var(--bg) 100%);color:#e6eef8;display:flex;align-items:center;justify-content:center;height:100vh}
+    .game-wrap{width:min(780px,96vw);aspect-ratio:16/9;background:radial-gradient(1200px 400px at 10% 10%, rgba(255,209,102,0.06), transparent 8%),var(--panel);border-radius:12px;padding:18px;box-shadow:0 12px 40px rgba(3,6,12,0.7);display:grid;grid-template-columns:1fr 220px;gap:16px}
+    .stage{position:relative;border-radius:8px;background:linear-gradient(180deg,rgba(255,255,255,0.02),transparent);overflow:hidden;border:1px solid rgba(255,255,255,0.03)}
+    canvas{width:100%;height:100%;display:block}
+    .sidebar{padding:12px;border-radius:8px;background:linear-gradient(180deg,rgba(255,255,255,0.01),transparent);border:1px solid rgba(255,255,255,0.03);display:flex;flex-direction:column;gap:12px}
+    h1{font-size:18px;margin:0 0 6px 0}
+    .score{font-weight:700;font-size:28px;color:var(--accent)}
+    .meta{color:var(--muted);font-size:13px}
+    .controls{display:flex;gap:8px}
+    button{background:transparent;border:1px solid rgba(255,255,255,0.06);padding:8px 10px;border-radius:8px;color:inherit;cursor:pointer}
+    button.primary{background:linear-gradient(90deg,var(--accent),#ff9b4a);color:#102226;border:0}
+    .hint{font-size:13px;color:var(--muted)}
+    .footer{margin-top:auto;font-size:12px;color:var(--muted)}
+    .big-center{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;pointer-events:none}
+    .center-card{pointer-events:auto;background:rgba(2,6,23,0.6);padding:12px 16px;border-radius:10px;border:1px solid rgba(255,255,255,0.03)}
+  </style>
+</head>
+<body>
+  <div class="game-wrap" role="application" aria-label="接住小星星小游戏">
+    <div class="stage">
+      <canvas id="gameCanvas" width="800" height="450"></canvas>
+      <div class="big-center" id="overlay">
+        <div class="center-card" id="startCard">
+          <h2 style="margin:0 0 6px 0">接住小星星</h2>
+          <div class="meta">用左右箭头或鼠标移动托盘，接住下落的星星。每接住一颗得分，失误三次游戏结束。</div>
+          <div style="height:10px"></div>
+          <div style="display:flex;gap:8px;align-items:center;justify-content:flex-end">
+            <button id="btnStart" class="primary">开始游戏</button>
+            <button id="btnHelp">说明</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <aside class="sidebar">
+      <div>
+        <h1>分数</h1>
+        <div class="score" id="score">0</div>
+        <div class="meta">最高分：<span id="best">0</span></div>
+      </div>
+
+      <div>
+        <h1>等级 / 难度</h1>
+        <div class="meta" id="levelText">1 — 慢速</div>
+      </div>
+
+      <div>
+        <h1>生命</h1>
+        <div class="meta" id="lives">❤ ❤ ❤</div>
+      </div>
+
+      <div class="controls">
+        <button id="btnPause">暂停</button>
+        <button id="btnReset">重置</button>
+      </div>
+
+      <div class="hint">提示：游戏使用 canvas 渲染，无需外部资源。可在桌面或移动端浏览器中运行。</div>
+
+      <div class="footer">制作：ChatGPT · 轻量 HTML5 小游</div>
+    </aside>
+  </div>
+
+  <script>
+    // 基本变量
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    let W = canvas.width, H = canvas.height;
+
+    // UI 元素
+    const overlay = document.getElementById('overlay');
+    const startCard = document.getElementById('startCard');
+    const btnStart = document.getElementById('btnStart');
+    const btnHelp = document.getElementById('btnHelp');
+    const btnPause = document.getElementById('btnPause');
+    const btnReset = document.getElementById('btnReset');
+    const scoreEl = document.getElementById('score');
+    const bestEl = document.getElementById('best');
+    const levelText = document.getElementById('levelText');
+    const livesEl = document.getElementById('lives');
+
+    // 音效：简单的振荡器生成短音
+    function beep(freq, duration=0.08){
+      try{
+        const aCtx = new (window.AudioContext || window.webkitAudioContext)();
+        const o = aCtx.createOscillator();
+        const g = aCtx.createGain();
+        o.type = 'sine';
+        o.frequency.value = freq;
+        o.connect(g); g.connect(aCtx.destination);
+        g.gain.value = 0.05;
+        o.start();
+        g.gain.exponentialRampToValueAtTime(0.0001, aCtx.currentTime + duration);
+        setTimeout(()=>{o.stop();aCtx.close()}, duration*1000+50);
+      }catch(e){/* 某些环境可能阻止音频 */}
+    }
+
+    // 游戏状态
+    let game = {
+      running:false,
+      paused:false,
+      score:0,
+      best: parseInt(localStorage.getItem('cts_best')||'0',10),
+      level:1,
+      lives:3,
+      spawnTimer:0,
+      spawnInterval:1.2, // 秒
+      gravity:80, // 像素 / 秒^2
+      playerX: W/2,
+      playerW:120,
+      playerH:18,
+      keys:{left:false,right:false},
+      lastTime:0,
+      stars:[]
+    };
+    bestEl.textContent = game.best;
+
+    // 响应式画布
+    function resizeCanvas(){
+      const rect = canvas.getBoundingClientRect();
+      W = canvas.width = Math.max(400, Math.round(rect.width));
+      H = canvas.height = Math.max(200, Math.round(rect.height));
+      game.playerX = W/2;
+    }
+    window.addEventListener('resize', resizeCanvas);
+    resizeCanvas();
+
+    // 星星生成
+    function spawnStar(){
+      const size = 18 + Math.random()*18;
+      const x = 20 + Math.random()*(W-40);
+      const s = {x, y:-size, vy: 30 + Math.random()*30, size, caught:false};
+      game.stars.push(s);
+    }
+
+    // 更新游戏逻辑
+    function update(dt){
+      if(!game.running || game.paused) return;
+
+      // 难度随分数升高
+      game.level = Math.floor(game.score/8) + 1;
+      levelText.textContent = `${game.level} — ${game.level<3? '慢速': game.level<6? '中速':'快速'}`;
+      game.gravity = 80 + (game.level-1)*20;
+      game.spawnInterval = Math.max(0.45, 1.2 - (game.level-1)*0.12);
+
+      // 玩家移动（支持键盘与鼠标）
+      const speed = 420;
+      if(game.keys.left) game.playerX -= speed*dt;
+      if(game.keys.right) game.playerX += speed*dt;
+      // 限制边界
+      game.playerX = Math.max(game.playerW/2, Math.min(W - game.playerW/2, game.playerX));
+
+      // 生成星星
+      game.spawnTimer += dt;
+      if(game.spawnTimer >= game.spawnInterval){ spawnStar(); game.spawnTimer = 0; }
+
+      // 更新星星位置
+      for(let i=game.stars.length-1;i>=0;i--){
+        const s = game.stars[i];
+        s.vy += game.gravity*dt;
+        s.y += s.vy*dt;
+
+        // 碰撞检测：与托盘
+        const px = game.playerX, pw = game.playerW, py = H - 48;
+        if(!s.caught && s.y + s.size/2 >= py - game.playerH/2 && s.y - s.size/2 <= py + game.playerH/2){
+          if(s.x >= px - pw/2 && s.x <= px + pw/2){
+            // 接住
+            s.caught = true;
+            game.score += 1;
+            scoreEl.textContent = game.score;
+            beep(880);
+            // 移除星星（视觉上可以做个弹跳）
+            game.stars.splice(i,1);
+            continue;
+          }
+        }
+
+        // 掉落屏幕底部
+        if(s.y - s.size/2 > H){
+          game.stars.splice(i,1);
+          game.lives -= 1;
+          updateLivesDisplay();
+          beep(220);
+          if(game.lives <= 0){ endGame(); }
+        }
+      }
+
+      // 更新最高分
+      if(game.score > game.best){ game.best = game.score; bestEl.textContent = game.best; localStorage.setItem('cts_best', game.best); }
+    }
+
+    function updateLivesDisplay(){
+      livesEl.textContent = '❤ '.repeat(Math.max(0,game.lives));
+    }
+
+    // 渲染
+    function render(){
+      // 背景
+      ctx.clearRect(0,0,W,H);
+      // 星光背景
+      const g = ctx.createLinearGradient(0,0,0,H);
+      g.addColorStop(0,'rgba(255,250,230,0.02)');
+      g.addColorStop(1,'rgba(0,0,0,0)');
+      ctx.fillStyle = g; ctx.fillRect(0,0,W,H);
+
+      // 绘制星星
+      for(const s of game.stars){ drawStar(s.x, s.y, s.size); }
+
+      // 绘制托盘
+      const px = game.playerX, pw = game.playerW, ph = game.playerH;
+      ctx.fillStyle = '#ffffff22';
+      roundRect(ctx, px - pw/2, H - 60 - ph/2, pw, ph, 8, true, false);
+      // 托盘高亮
+      ctx.fillStyle = 'rgba(255,209,102,0.12)';
+      roundRect(ctx, px - pw/2 + 6, H - 60 - ph/2 - 6, pw-12, ph+8, 8, true, false);
+
+      // 边框 / HUD
+      ctx.fillStyle = 'rgba(255,255,255,0.02)';
+      ctx.fillRect(0, H-1, W, 1);
+    }
+
+    // 画星星函数
+    function drawStar(cx, cy, r){
+      ctx.save();
+      ctx.translate(cx,cy);
+      ctx.beginPath();
+      for(let i=0;i<5;i++){
+        ctx.lineTo(Math.cos((18+72*i)/180*Math.PI)*r, -Math.sin((18+72*i)/180*Math.PI)*r);
+        ctx.lineTo(Math.cos((54+72*i)/180*Math.PI)*(r*0.5), -Math.sin((54+72*i)/180*Math.PI)*(r*0.5));
+      }
+      ctx.closePath();
+      ctx.fillStyle = 'rgba(255,209,102,0.95)'; ctx.fill();
+      ctx.strokeStyle = 'rgba(255,180,60,0.15)'; ctx.stroke();
+      ctx.restore();
+    }
+
+    // 圆角矩形
+    function roundRect(ctx,x,y,w,h,r,fill,stroke){
+      if(typeof r==='undefined') r=5;
+      ctx.beginPath();
+      ctx.moveTo(x+r,y);
+      ctx.arcTo(x+w,y,x+w,y+h,r);
+      ctx.arcTo(x+w,y+h,x,y+h,r);
+      ctx.arcTo(x,y+h,x,y,r);
+      ctx.arcTo(x,y,x+w,y,r);
+      ctx.closePath();
+      if(fill) ctx.fill();
+      if(stroke) ctx.stroke();
+    }
+
+    // 游戏主循环
+    function loop(ts){
+      if(!game.lastTime) game.lastTime = ts;
+      const dt = Math.min((ts - game.lastTime)/1000, 0.05);
+      game.lastTime = ts;
+      update(dt);
+      render();
+      requestAnimationFrame(loop);
+    }
+
+    // 控制与事件
+    window.addEventListener('keydown', e=>{
+      if(e.key === 'ArrowLeft') game.keys.left = true;
+      if(e.key === 'ArrowRight') game.keys.right = true;
+      if(e.key === ' '){ togglePause(); }
+    });
+    window.addEventListener('keyup', e=>{
+      if(e.key === 'ArrowLeft') game.keys.left = false;
+      if(e.key === 'ArrowRight') game.keys.right = false;
+    });
+
+    // 鼠标 / 触摸控制
+    canvas.addEventListener('mousemove', e=>{
+      const rect = canvas.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      game.playerX = mx;
+    });
+    canvas.addEventListener('touchmove', e=>{
+      const rect = canvas.getBoundingClientRect();
+      const t = e.touches[0];
+      game.playerX = t.clientX - rect.left;
+      e.preventDefault();
+    }, {passive:false});
+
+    // UI 按钮
+    btnStart.addEventListener('click', startGame);
+    btnHelp.addEventListener('click', ()=>{
+      alert('规则：\n- 用方向键或鼠标移动托盘。\n- 接住下落的星星得分。\n- 掉落三次游戏结束。\n- 难度随分数上升。\n祝你好运！');
+    });
+    btnPause.addEventListener('click', togglePause);
+    btnReset.addEventListener('click', ()=>{ location.reload(); });
+
+    function startGame(){
+      game.running = true; game.paused = false; game.score = 0; game.lives = 3; game.stars = [];
+      updateLivesDisplay(); scoreEl.textContent = '0'; game.lastTime = 0; overlay.style.display='none';
+      btnPause.textContent = '暂停';
+      requestAnimationFrame(loop);
+    }
+    function endGame(){
+      game.running = false; overlay.style.display='flex';
+      startCard.innerHTML = `<h2 style="margin:0 0 6px 0">游戏结束</h2><div class="meta">你的得分：<strong>${game.score}</strong></div><div style="height:10px"></div><div style="display:flex;gap:8px;align-items:center;justify-content:flex-end"><button id="btnRestart" class="primary">重新开始</button><button id="btnClose">关闭</button></div>`;
+      document.getElementById('btnRestart').addEventListener('click', ()=>{ startGame(); });
+      document.getElementById('btnClose').addEventListener('click', ()=>{ overlay.style.display='none'; });
+    }
+
+    function togglePause(){
+      if(!game.running) return;
+      game.paused = !game.paused;
+      btnPause.textContent = game.paused ? '继续' : '暂停';
+      overlay.style.display = game.paused ? 'flex' : 'none';
+      if(game.paused){ startCard.innerHTML = `<h2 style="margin:0 0 6px 0">已暂停</h2><div class="meta">按空格或点击继续恢复。</div><div style="height:10px"></div><div style="display:flex;gap:8px;align-items:center;justify-content:flex-end"><button id="btnResume" class="primary">继续</button><button id="btnClose">关闭</button></div>`; document.getElementById('btnResume').addEventListener('click', ()=>{ togglePause(); }); document.getElementById('btnClose').addEventListener('click', ()=>{ overlay.style.display='none'; }); }
+    }
+
+    // 初始化显示
+    updateLivesDisplay();
+    // 启动空循环以便渲染静态界面
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>
